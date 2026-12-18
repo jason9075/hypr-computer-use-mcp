@@ -14,15 +14,25 @@ import os
 import shlex
 import sys
 import time
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec, TypeVar
 
-from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ToolAnnotations
+# Consumers pin nixpkgs via `follows`, so both mcp 1.x and 2.x (FastMCP -> MCPServer) must work.
+try:
+  from mcp.server.mcpserver import Image, MCPServer
+  from mcp.server.mcpserver.exceptions import ToolError
+  from mcp_types import ToolAnnotations
+except ImportError:  # mcp < 2
+  from mcp.server.fastmcp import FastMCP as MCPServer
+  from mcp.server.fastmcp import Image
+  from mcp.server.fastmcp.exceptions import ToolError
+  from mcp.types import ToolAnnotations
 
 from . import hypr, nest, vpointer
 from .geometry import Viewport, interpolate, to_global, to_local, viewport_from_monitor
-from .keys import wtype_args
+from .keys import KeyComboError, wtype_args
 from .target import Target, TargetError, host_target, runtime_dir
 
 log = logging.getLogger("hypr_computer_use")
@@ -49,7 +59,7 @@ _HOST_GUIDE = (
   "You control the user's LIVE desktop: clicks and keystrokes go to whatever they are using."
 )
 
-mcp = FastMCP(
+mcp = MCPServer(
   "hypr-computer-use",
   instructions=(
     (_NEST_GUIDE if MODE == "nest" else _HOST_GUIDE)
@@ -61,6 +71,39 @@ mcp = FastMCP(
 # Coordinates refer to the last screenshot the model saw *of that session*, so the mapping is
 # kept per target signature.
 _viewports: dict[str, Viewport] = {}
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+# Failures the agent can act on. mcp 2.x hides the text of any other exception from the client,
+# so these are re-raised as ToolError to keep hints like "call start_nest first" visible.
+_EXPECTED_ERRORS = (
+  hypr.CommandError,
+  KeyComboError,
+  nest.NestError,
+  TargetError,
+  vpointer.VirtualPointerError,
+  ValueError,
+)
+
+
+def tool(
+  annotations: ToolAnnotations, **kwargs: Any
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+  """Register an MCP tool whose expected failures reach the agent as readable tool errors."""
+
+  def decorator(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @wraps(fn)
+    def wrapper(*args: _P.args, **kw: _P.kwargs) -> _R:
+      try:
+        return fn(*args, **kw)
+      except _EXPECTED_ERRORS as exc:
+        raise ToolError(str(exc)) from exc
+
+    mcp.tool(annotations=annotations, **kwargs)(wrapper)
+    return wrapper
+
+  return decorator
 
 
 def _host() -> Target:
@@ -124,7 +167,7 @@ def _firefox_profile() -> Path:
   return profile
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def start_nest() -> str:
   """Start the agent nest (idempotent; also repairs a broken one)."""
   if MODE == "host":
@@ -134,7 +177,7 @@ def start_nest() -> str:
   return f"nest running on workspace {nest.NEST_WS} ({target.wayland_display})"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def stop_nest() -> str:
   """Stop the nest and everything running inside it."""
   nest.down(_host())
@@ -142,7 +185,7 @@ def stop_nest() -> str:
   return "nest stopped"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def open_url(url: str) -> str:
   """Open a URL in the nest's Firefox (persistent profile, so logins survive restarts)."""
   target = _target()
@@ -155,14 +198,14 @@ def open_url(url: str) -> str:
   return f"opening {url} in the nest Firefox; take a screenshot in a few seconds"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def launch(command: str) -> str:
   """Launch a program in the current session, e.g. "kitty" or "thunar"."""
   hypr.dispatch(_target(), "exec", command)
   return f"launched: {command}"
 
 
-@mcp.tool(annotations=READ_ONLY, structured_output=False)
+@tool(annotations=READ_ONLY, structured_output=False)
 def screenshot(monitor: str | None = None) -> list[Any]:
   """Capture a monitor (default: focused) and make it the coordinate space for later calls."""
   target = _target()
@@ -173,7 +216,7 @@ def screenshot(monitor: str | None = None) -> list[Any]:
   return [Image(data=png, format="png"), f"{target.kind} monitor={vp.monitor} size={w}x{h}"]
 
 
-@mcp.tool(annotations=READ_ONLY)
+@tool(annotations=READ_ONLY)
 def list_monitors() -> list[dict[str, Any]]:
   """List monitors with name, focus state and active workspace."""
   return [
@@ -187,7 +230,7 @@ def list_monitors() -> list[dict[str, Any]]:
   ]
 
 
-@mcp.tool(annotations=READ_ONLY)
+@tool(annotations=READ_ONLY)
 def list_windows() -> list[dict[str, Any]]:
   """List mapped windows; `bbox` is in current screenshot coordinates when on that monitor."""
   target = _target()
@@ -213,14 +256,14 @@ def list_windows() -> list[dict[str, Any]]:
   return result
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def focus_window(address: str) -> str:
   """Focus a window by the `address` returned from list_windows."""
   hypr.dispatch(_target(), "focuswindow", f"address:{address}")
   return f"focused {address}"
 
 
-@mcp.tool(annotations=READ_ONLY)
+@tool(annotations=READ_ONLY)
 def cursor_position() -> dict[str, int]:
   """Current cursor position in screenshot coordinates."""
   target = _target()
@@ -228,14 +271,14 @@ def cursor_position() -> dict[str, int]:
   return {"x": x, "y": y}
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def mouse_move(x: int, y: int) -> str:
   """Move the cursor to (x, y)."""
   _move(_target(), x, y)
   return f"moved to ({x}, {y})"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def click(x: int, y: int, button: Button = "left", count: int = 1) -> str:
   """Click at (x, y); count=2 for a double click."""
   if not 1 <= count <= 3:
@@ -247,7 +290,7 @@ def click(x: int, y: int, button: Button = "left", count: int = 1) -> str:
   return f"{button} x{count} at ({x}, {y})"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def scroll(x: int, y: int, down: int = 0, right: int = 0) -> str:
   """Scroll at (x, y) by wheel notches; negative values scroll up / left."""
   target = _target()
@@ -256,7 +299,7 @@ def scroll(x: int, y: int, down: int = 0, right: int = 0) -> str:
   return f"scrolled down={down} right={right} at ({x}, {y})"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def drag(x1: int, y1: int, x2: int, y2: int, button: Button = "left", steps: int = 20) -> str:
   """Press at (x1, y1), move to (x2, y2), release."""
   target = _target()
@@ -272,14 +315,14 @@ def drag(x1: int, y1: int, x2: int, y2: int, button: Button = "left", steps: int
   return f"dragged ({x1}, {y1}) -> ({x2}, {y2})"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def type_text(text: str) -> str:
   """Type literal text into the focused window."""
   hypr.wtype(_target(), "--", text)
   return f"typed {len(text)} chars"
 
 
-@mcp.tool(annotations=ACTION)
+@tool(annotations=ACTION)
 def key(combo: str) -> str:
   """Press a key combo, e.g. "Return", "ctrl+c", "ctrl+shift+t", "F5"."""
   hypr.wtype(_target(), *wtype_args(combo))
