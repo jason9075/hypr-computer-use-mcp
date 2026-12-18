@@ -48,6 +48,10 @@ ecosystem {
   no_update_news = true
   no_donation_nag = true
 }
+# Firefox's GTK file dialog asks for more height than the nest has, pushing its Open button
+# off-screen; keep floating Firefox windows (its dialogs) inside the monitor.
+windowrule = size (monitor_w*0.80) (monitor_h*0.85), match:class ^(firefox)$, match:float true
+windowrule = center on, match:class ^(firefox)$, match:float true
 """
 
 

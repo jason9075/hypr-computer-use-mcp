@@ -165,6 +165,8 @@ fix; most only surfaced through hands-on testing.
 | `focusworkspaceoncurrentmonitor` swaps workspaces | Use `moveworkspacetomonitor` |
 | Hyprland keybinds ignore keystrokes from the virtual keyboard | The agent uses IPC tools such as `focus_window` |
 | Every page load showed a translation prompt or a session-restore tab | The server writes a `user.js` disabling those dialogs before launching Firefox |
+| "Choose a file" in the nest Firefox opened the xdg-desktop-portal dialog on the host's desktop, invisible to the agent | `user.js` sets `widget.use-xdg-desktop-portal.file-picker = 0`, so Firefox uses its own GTK dialog inside the nest |
+| That GTK dialog was taller than the nest, so its Open button sat above the top edge | The nest config sizes and centres floating Firefox windows (`windowrule ... match:float true`) |
 
 ## 18. Clicks after a warp hit the wrong button
 

@@ -144,6 +144,7 @@ The nest isolates **display and input**. It is not an OS-level sandbox:
   (`$XDG_DATA_HOME/hypr-cu/firefox-profile`), fully apart from your main Firefox. Firefox remoting is
   scoped to the profile, so while the nest Firefox runs, new URLs open as tabs in it and never reach your
   main Firefox. Before each launch the server writes a `user.js` that disables session restore,
-  translation prompts and other dialogs that would interrupt the agent.
+  translation prompts and other dialogs that would interrupt the agent, and makes file uploads use
+  Firefox's own GTK file dialog instead of the xdg-desktop-portal one (which would open on the host).
 
 Only sign in to accounts in the nest that you are willing to let the agent use.

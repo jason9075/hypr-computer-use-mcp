@@ -152,6 +152,9 @@ FIREFOX_PREFS = {
   "browser.aboutwelcome.enabled": False,
   "datareporting.policy.dataSubmissionPolicyBypassNotification": True,
   "layout.frame_rate": -1,  # undo an earlier cap; video ignores it and hidden nests run at 15
+  # The xdg-desktop-portal file chooser is a host window: it opens on the user's desktop, out of
+  # the agent's reach. Firefox's own GTK dialog is its child and stays inside the nest.
+  "widget.use-xdg-desktop-portal.file-picker": 0,
 }
 
 
